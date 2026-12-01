@@ -163,7 +163,7 @@ const API = {
     return wcall("create_timesheet", { wih_number, start_date, product_name, item_code });
   },
   getTimesheet(name) { return wcall("get_timesheet", { name }); },
-  startTimer(name, activity) { return wcall("start_timer", { name, activity }); },
+  startTimer(name, activity, notes) { return wcall("start_timer", { name, activity, notes }); },
   stopTimer(name) { return wcall("stop_timer", { name }); },
   getActivityOptions() { return callMethod("get_activity_options"); },
   addEntry(name, entry_date, start_time, end_time, notes) {

@@ -592,7 +592,6 @@ function drawTeam() {
         <div class="hours-val">${fmtHrsMins(d.team_hours)}</div>
       </div>
     </div>
-    ${d.items && d.items.some((i) => i.item_code) ? `<div class="item-chips">${d.items.map((i) => `<span class="item-chip ${i.docstatus === 1 ? "done" : ""}">${esc(i.item_code || "WIH")} · ${fmtShort(i.hours)}${i.docstatus === 1 ? " · submitted" : ""}</span>`).join("")}</div>` : ""}
     ${submitted ? `<div class="info-note">All timesheets for this WIH are submitted and locked.</div>` : ""}
     <div class="team-list">
       ${d.people.map((p) => {
@@ -611,6 +610,11 @@ function drawTeam() {
           </div>`;
       }).join("")}
     </div>
+    ${d.items && d.items.some((i) => i.item_code) ? `
+      <div class="items-summary">
+        <div class="items-summary-head">Items on this WIH</div>
+        <div class="item-chips">${d.items.map((i) => `<span class="item-chip ${i.docstatus === 1 ? "done" : ""}">${esc(shortItem(i.item_code, d.wih_number) || "WIH")} · ${fmtShort(i.hours)}${i.docstatus === 1 ? " · submitted" : ""}</span>`).join("")}</div>
+      </div>` : ""}
     <p class="info-note" style="margin-top:14px;">Only people allocated to an item of this WIH appear here. Each Start / Stop needs that person's own face check.</p>
   `;
   const thumb = document.getElementById("wihThumb");
@@ -632,33 +636,57 @@ function tickTeamTimers() {
   });
 }
 
-// START: pick the item (if allocated to more than one on this WIH) and the
-// activity first, then that person verifies, then it starts.
+// Item codes all start with the WIH number (e.g. "WIH-0000315/SA-BA-..."),
+// which is already shown in the popup heading — so buttons show only the rest.
+function shortItem(item, wih) {
+  if (!item) return item;
+  const pre = `${wih}/`;
+  return item.startsWith(pre) ? item.slice(pre.length) : item;
+}
+
+const NOTES_MAX = 500;
+
+// START: pick the item (if allocated to more than one on this WIH), the
+// activity and optional notes, then that person verifies, then it starts.
 function startForPerson(p) {
   closeOverlays();
   const items = openItems(p);
   if (!items.length) { toast("No open timesheet is allocated to you on this WIH."); return; }
   const multi = items.length > 1;
+  const wih = teamData.wih_number;
   const wrap = document.createElement("div");
   wrap.className = "modal-backdrop";
   wrap.innerHTML = `
-    <div class="modal">
-      <h3>Start — ${esc(p.full_name)}</h3>
-      <p>${esc(teamData.wih_number)}. ${multi ? "Choose the item and" : "Choose"} the activity, then ${esc(p.full_name.split(" ")[0])} confirms with their face.</p>
-      ${multi ? `
-        <div class="field">
-          <label>Which item are you working on?</label>
-          <div class="item-pick" id="itemPick">
-            ${items.map((i, n) => `<button type="button" class="item-opt" data-item="${esc(i.item_code)}">${esc(i.item_code || "WIH (no item)")}</button>`).join("")}
-          </div>
-        </div>` : `
-        ${items[0].item_code ? `<div class="field"><label>Item</label><div class="item-one">${esc(items[0].item_code)}</div></div>` : ""}`}
-      <div class="field">
-        <label>Activity</label>
-        <select id="activitySelect" disabled><option value="">Loading…</option></select>
+    <div class="modal start-modal">
+      <div class="sm-head">
+        <h3>Start — ${esc(p.full_name)}</h3>
+        <p>${esc(wih)}. ${multi ? "Choose the item and" : "Choose"} the activity, then ${esc(p.full_name.split(" ")[0])} confirms with their face.</p>
       </div>
-      <div id="startTimerErr"></div>
-      <div class="row">
+      <div class="sm-body">
+        ${multi ? `
+          <div class="field">
+            <div class="sm-label-row">
+              <label>Which item are you working on? <span class="sm-count">${items.length} items</span></label>
+              ${items.length > 8 ? `<input id="itemSearch" class="sm-search" type="text" placeholder="Search item…" autocomplete="off" />` : ""}
+            </div>
+            <div class="item-pick" id="itemPick">
+              ${items.map((i) => `<button type="button" class="item-opt" data-item="${esc(i.item_code)}" title="${esc(i.item_code)}">${esc(shortItem(i.item_code, wih) || "WIH (no item)")}</button>`).join("")}
+            </div>
+          </div>` : `
+          ${items[0].item_code ? `<div class="field"><label>Item</label><div class="item-one">${esc(items[0].item_code)}</div></div>` : ""}`}
+        <div class="sm-two">
+          <div class="field">
+            <label>Activity</label>
+            <select id="activitySelect" disabled><option value="">Loading…</option></select>
+          </div>
+          <div class="field">
+            <label>Notes <span class="sm-count">(optional)</span></label>
+            <textarea id="startNotes" rows="3" maxlength="${NOTES_MAX}" placeholder="What are you working on? Any remarks…"></textarea>
+          </div>
+        </div>
+        <div id="startTimerErr"></div>
+      </div>
+      <div class="row sm-foot">
         <button class="btn btn-outline" id="cancelStartTimer">Cancel</button>
         <button class="btn btn-green" id="confirmStartTimer">Next &rarr;</button>
       </div>
@@ -672,6 +700,15 @@ function startForPerson(p) {
       wrap.querySelectorAll(".item-opt").forEach((x) => x.classList.toggle("on", x === b));
     };
   });
+  const itemSearch = document.getElementById("itemSearch");
+  if (itemSearch) {
+    itemSearch.addEventListener("input", () => {
+      const q = itemSearch.value.trim().toLowerCase();
+      wrap.querySelectorAll(".item-opt").forEach((b) => {
+        b.style.display = !q || b.dataset.item.toLowerCase().includes(q) ? "" : "none";
+      });
+    });
+  }
   document.getElementById("cancelStartTimer").onclick = () => wrap.remove();
   const select = document.getElementById("activitySelect");
   API.getActivityOptions()
@@ -687,14 +724,15 @@ function startForPerson(p) {
     if (chosenItem === null) { errBox.innerHTML = `<div class="error-box">Please choose the item.</div>`; return; }
     const activity = select.value;
     if (!activity) { errBox.innerHTML = `<div class="error-box">Please select an activity.</div>`; return; }
+    const notes = document.getElementById("startNotes").value.trim().slice(0, NOTES_MAX);
     wrap.remove();
-    verifyThenPunch(p, "start", activity, chosenItem);
+    verifyThenPunch(p, "start", activity, chosenItem, notes);
   };
 }
 
 // The person proves who they are (face, or PIN as backup), then the
 // Start / Stop is done straight away with their one-time session.
-function verifyThenPunch(p, action, activity, item) {
+function verifyThenPunch(p, action, activity, item, notes) {
   const wih = teamData.wih_number;
   const back = `/t/${encodeURIComponent(wih)}`;
   const label = action === "start" ? (item ? `${wih} · ${item}` : wih)
@@ -714,7 +752,7 @@ function verifyThenPunch(p, action, activity, item) {
           const created = await API.createTimesheet(wih, localToday(), teamData.style || "", item || "");
           tsName = created.name;
         }
-        const r = await API.startTimer(tsName, activity);
+        const r = await API.startTimer(tsName, activity, notes || undefined);
         busy.remove();
         showPunchResult("start", r, back);
       } else {
@@ -1949,6 +1987,10 @@ function showStartTimerModal(name) {
         <label>Activity</label>
         <select id="activitySelect" disabled><option value="">Loading…</option></select>
       </div>
+      <div class="field">
+        <label>Notes (optional)</label>
+        <textarea id="startNotes" rows="3" maxlength="${NOTES_MAX}" placeholder="What are you working on? Any remarks…"></textarea>
+      </div>
       <div id="startTimerErr"></div>
       <div class="row">
         <button class="btn btn-outline" id="cancelStartTimer">Cancel</button>
@@ -1981,7 +2023,8 @@ function showStartTimerModal(name) {
     btn.disabled = true;
     btn.innerHTML = `<span class="spinner"></span>`;
     try {
-      const res = await API.startTimer(name, activity);
+      const notes = document.getElementById("startNotes").value.trim().slice(0, NOTES_MAX);
+      const res = await API.startTimer(name, activity, notes || undefined);
       wrap.remove();
       showPunchResult("start", res);
     } catch (e) {
