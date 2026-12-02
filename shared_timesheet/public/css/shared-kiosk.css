@@ -500,3 +500,7 @@ input[readonly] { background: var(--bg); color: var(--sub); }
 .adm-actions { display: flex; flex-direction: column; gap: 8px; }
 .adm-actions .btn { padding: 13px; font-size: 13px; }
 .adm-meta { font-size: 11px !important; margin: 12px 0 10px !important; }
+
+/* ---------- Log out popup (main screen) ---------- */
+.modal.logout-modal { max-width: 640px; max-height: 90vh; overflow-y: auto; }
+.logout-modal .worker-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }

@@ -303,13 +303,8 @@ let homeWorkers = [];
 let homeSearch = "";
 let homeTick = 0;
 
-// What to do once a Timesheet Manager has verified on the Supervisor screen:
-// "admin" = open the supervisor panel, "logout" = sign this tablet out.
-let supervisorIntent = "admin";
-
 function renderHome() {
   closeOverlays();
-  const forLogout = supervisorIntent === "logout";
   app.innerHTML = `
     <div class="topbar">
       <div class="brand">
@@ -323,10 +318,8 @@ function renderHome() {
     <div class="screen wide">
       <div class="home-head">
         <div>
-          <h1>${forLogout ? "Log out this tablet" : "Supervisor"}</h1>
-          <p class="home-sub">${forLogout
-            ? "A Timesheet Manager must confirm with their face or PIN to log the tablet out."
-            : "Timesheet Managers only. Tap your name and confirm with your face or PIN."}</p>
+          <h1>Supervisor</h1>
+          <p class="home-sub">Timesheet Managers only. Tap your name and confirm with your face or PIN.</p>
         </div>
         <div class="clock" id="homeClock"></div>
       </div>
@@ -347,12 +340,6 @@ function renderHome() {
   loadWorkers();
 }
 
-// Opens the Supervisor sign-in for a purpose ("admin" or "logout").
-function openSupervisor(intent) {
-  supervisorIntent = intent || "admin";
-  navigate("/people");
-}
-
 // A manager passed their face / PIN check on the Supervisor screen.
 function onManagerVerified(res) {
   if (!res.is_timesheet_manager) {
@@ -361,14 +348,87 @@ function onManagerVerified(res) {
     return;
   }
   startIdleWatch();
-  if (supervisorIntent === "logout") {
-    supervisorIntent = "admin";
-    navigate("/w/admin");
-    showDeviceSignOutModal();
-    return;
-  }
   toast(`Hello, ${(res.full_name || "").split(" ")[0]}`, 1800);
   navigate("/w/admin");
+}
+
+// Face check (or PIN as backup) for one person, then opts.onSuccess(res).
+function verifyPerson(w, opts) {
+  const useFace = KioskSettings.face_enabled && w.has_face;
+  if (useFace && !w.face_locked_minutes) { showFaceCheck(w, opts); return; }
+  if (!w.has_pin) {
+    toast(useFace ? `Face check locked for ${w.face_locked_minutes} min.` : "No PIN set yet — set one in ERPNext.");
+    return;
+  }
+  if (w.locked_minutes) { toast(`Locked after wrong PINs. Try again in ${w.locked_minutes} min.`); return; }
+  showPinPad(w, useFace ? { ...opts, note: "Face check locked — use your PIN" } : opts);
+}
+
+// ------------------------------------------------------------------
+// LOG OUT (main screen): a Timesheet Manager confirms with face / PIN in a
+// popup on this screen, then the tablet is logged out straight away.
+// ------------------------------------------------------------------
+async function startTabletLogout() {
+  closeOverlays();
+  const wrap = document.createElement("div");
+  wrap.className = "modal-backdrop";
+  wrap.innerHTML = `
+    <div class="modal logout-modal">
+      <h3>Log out this tablet?</h3>
+      <p>A Timesheet Manager confirms with their face or PIN. Nobody can use the tablet until it is signed in again with the tablet's account.</p>
+      <div id="logoutPick"><div class="loading-center">Loading…</div></div>
+      <div class="row" style="margin-top:14px;"><button class="btn btn-outline" id="logoutCancel">Cancel</button></div>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  document.getElementById("logoutCancel").onclick = () => wrap.remove();
+  wrap.onclick = (e) => { if (e.target === wrap) wrap.remove(); };
+  let managers = [];
+  try {
+    managers = (await API.listWorkers()).filter((w) => w.is_manager);
+  } catch (e) {
+    wrap.remove();
+    if (!handleErr(e)) toast(e.message);
+    return;
+  }
+  const pick = document.getElementById("logoutPick");
+  if (!pick) return; // cancelled while loading
+  if (!managers.length) {
+    pick.innerHTML = `<div class="empty-state">No Timesheet Manager is set up on this tablet, so it can't be logged out here.<br>
+      In ERPNext, add a <b>Studio Timesheet Worker</b> (with a PIN) for a user who has the <b>Timesheet Manager</b> role.</div>`;
+    return;
+  }
+  pick.innerHTML = `<div class="worker-grid">${managers.map(workerTile).join("")}</div>`;
+  pick.querySelectorAll(".worker-tile").forEach((tile) => {
+    tile.onclick = () => {
+      const w = managers.find((x) => x.user === tile.dataset.user);
+      if (w) verifyPerson(w, { purpose: "Verify to log out the tablet", onSuccess: finishTabletLogout });
+    };
+  });
+}
+
+async function finishTabletLogout(res) {
+  if (!res.is_timesheet_manager) {
+    API.endWorkerSession();
+    toast("Only a Timesheet Manager can log the tablet out.");
+    return;
+  }
+  const busy = document.createElement("div");
+  busy.className = "modal-backdrop";
+  busy.innerHTML = `<div class="modal" style="text-align:center;"><span class="spinner" style="border-color:rgba(0,0,0,0.15); border-top-color:var(--ink);"></span><p style="margin:12px 0 0;">Logging out the tablet…</p></div>`;
+  document.body.appendChild(busy);
+  try {
+    await API.deviceLogout();
+    busy.remove();
+    stopIdleWatch();
+    toast("Tablet logged out");
+    navigate("/login", { replace: true });
+  } catch (e) {
+    busy.remove();
+    if (handleErr(e)) return;
+    API.endWorkerSession();
+    toast(e.message || "Could not log out. Please try again.");
+  }
 }
 
 function tickClock() {
@@ -404,19 +464,7 @@ function drawWorkerGrid() {
   grid.querySelectorAll(".worker-tile").forEach((tile) => {
     tile.onclick = () => {
       const w = homeWorkers.find((x) => x.user === tile.dataset.user);
-      if (!w) return;
-      const opts = {
-        purpose: supervisorIntent === "logout" ? "Verify to log out the tablet" : "Verify to open Supervisor",
-        onSuccess: onManagerVerified,
-      };
-      const useFace = KioskSettings.face_enabled && w.has_face;
-      if (useFace && !w.face_locked_minutes) { showFaceCheck(w, opts); return; }
-      if (!w.has_pin) {
-        toast(useFace ? `Face check locked for ${w.face_locked_minutes} min.` : "No PIN set yet — set one in ERPNext.");
-        return;
-      }
-      if (w.locked_minutes) { toast(`Locked after wrong PINs. Try again in ${w.locked_minutes} min.`); return; }
-      showPinPad(w, useFace ? { ...opts, note: `Face check locked — use your PIN` } : opts);
+      if (w) verifyPerson(w, { purpose: "Verify to open Supervisor", onSuccess: onManagerVerified });
     };
   });
 }
@@ -484,8 +532,8 @@ function renderTimesheets() {
       <div class="home-foot">A photo is taken at every Start / Stop and saved with the punch.</div>
     </div>
   `;
-  document.getElementById("toPeopleBtn").onclick = () => openSupervisor("admin");
-  document.getElementById("logoutBtn").onclick = () => openSupervisor("logout");
+  document.getElementById("toPeopleBtn").onclick = () => navigate("/people");
+  document.getElementById("logoutBtn").onclick = () => startTabletLogout();
   const search = document.getElementById("sheetSearch");
   search.addEventListener("input", () => { sheetsSearch = search.value.trim(); drawSheetGrid(); });
 
