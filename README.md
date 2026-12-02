@@ -3,9 +3,10 @@
 One tablet, many workers. A shared-device version of the `timesheet_kiosk`
 app: the tablet lists every allocated WIH; opening one shows only the people
 allocated to it, each with their own Start / Stop button that works only after
-that person's face check (look + blink), with a personal PIN as backup. A
-"My Hours / Supervisor" area gives each person their own dashboard and report,
-and supervisors face registration and submit. Every punch is saved with a photo.
+that person's face check, with a personal PIN as backup. A "Supervisor" area,
+open only to Timesheet Managers after their own face / PIN check, lists every
+worker (register / remove face, change PIN, unlock, switch off), reviews and
+submits timesheets, and logs the tablet out. Every punch is saved with a photo.
 
 - Opens at **`https://<your-site>/kiosk`** (the existing app stays at `/timesheet`)
 - Installs as a completely separate app — it does **not** modify

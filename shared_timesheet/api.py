@@ -689,6 +689,7 @@ def list_workers():
         limit_page_length=0,
     )
     running = _running_entries_for_users([w.user for w in workers])
+    managers = _manager_users([w.user for w in workers])
     return [
         {
             "user": w.user,
@@ -696,12 +697,26 @@ def list_workers():
             "photo": w.photo,
             "has_pin": bool(w.has_pin),
             "has_face": bool(w.has_face),
+            "is_manager": w.user in managers,
             "locked_minutes": _locked_minutes(w.user),
             "face_locked_minutes": _locked_minutes(w.user, "face") if w.has_face else 0,
             "running": running.get(w.user, []),
         }
         for w in workers
     ]
+
+
+def _manager_users(users):
+    """The subset of `users` holding the Timesheet Manager role (direct role
+    assignment on the User)."""
+    if not users:
+        return set()
+    return set(frappe.get_all(
+        "Has Role",
+        filters={"parenttype": "User", "role": TIMESHEET_MANAGER_ROLE, "parent": ["in", list(users)]},
+        pluck="parent",
+        limit_page_length=0,
+    ))
 
 
 @frappe.whitelist()
@@ -850,7 +865,7 @@ def _all_face_samples(exclude=None):
 def _require_manager(worker_token):
     user = _worker(worker_token)
     if not _is_timesheet_manager(user):
-        frappe.throw("Only a Timesheet Manager can manage face registration.", frappe.PermissionError)
+        frappe.throw("Only a Timesheet Manager can do this.", frappe.PermissionError)
     return user
 
 
@@ -1152,6 +1167,95 @@ def get_kiosk_timesheet(wih=None):
         "team_hours": round(sum(flt(t.total_hours) for t in sheets.values()), 4),
         "people": people,
     }
+
+# ---------------------------------------------------------------------------
+# Supervisor panel (Timesheet Managers only, after their own face / PIN check)
+# ---------------------------------------------------------------------------
+
+def _admin_target(user):
+    worker = frappe.db.get_value(
+        WORKER_DOCTYPE, user, ["name", "user", "full_name", "enabled"], as_dict=True
+    )
+    if not worker:
+        frappe.throw("Worker not found.")
+    return worker
+
+
+@frappe.whitelist()
+def admin_list_workers(worker_token=None):
+    """Every Studio Timesheet Worker (including switched-off ones) with what
+    a supervisor needs to see: face, PIN, locks, role, running timers."""
+    _require_manager(worker_token)
+    workers = frappe.get_all(
+        WORKER_DOCTYPE,
+        fields=["name", "user", "full_name", "photo", "enabled", "has_pin", "has_face",
+                "pin_last_changed", "face_registered_on"],
+        order_by="enabled desc, full_name asc",
+        limit_page_length=0,
+    )
+    users = [w.user for w in workers]
+    running = _running_entries_for_users(users)
+    managers = _manager_users(users)
+    return [
+        {
+            "user": w.user,
+            "full_name": w.full_name or w.user,
+            "photo": w.photo,
+            "enabled": bool(w.enabled),
+            "has_pin": bool(w.has_pin),
+            "has_face": bool(w.has_face),
+            "is_manager": w.user in managers,
+            "pin_last_changed": str(w.pin_last_changed) if w.pin_last_changed else None,
+            "face_registered_on": str(w.face_registered_on) if w.face_registered_on else None,
+            "locked_minutes": _locked_minutes(w.user),
+            "face_locked_minutes": _locked_minutes(w.user, "face") if w.has_face else 0,
+            "running": running.get(w.user, []),
+        }
+        for w in workers
+    ]
+
+
+@frappe.whitelist()
+def admin_set_pin(worker_token=None, user=None, new_pin=None):
+    """Supervisor sets / resets a worker's PIN (no old PIN needed). Also lifts
+    any wrong-PIN lock on that worker."""
+    manager = _require_manager(worker_token)
+    worker = _admin_target(user)
+    new_pin = validate_pin_format(new_pin)
+    update_password(worker.name, new_pin, doctype=WORKER_DOCTYPE, fieldname=PIN_FIELD)
+    frappe.db.set_value(WORKER_DOCTYPE, worker.name, {"has_pin": 1, "pin_last_changed": now_datetime()})
+    _clear_failures(worker.name)
+    _log("PIN Changed", worker.user, auth_method=_session().get("method"),
+         details=f"PIN reset by {_full_name(manager)}")
+    frappe.db.commit()
+    return {"ok": True}
+
+
+@frappe.whitelist()
+def admin_unlock(worker_token=None, user=None):
+    """Lifts the wrong-PIN and failed-face locks on a worker straight away."""
+    manager = _require_manager(worker_token)
+    worker = _admin_target(user)
+    _clear_failures(worker.name)
+    _clear_failures(worker.name, "face")
+    return {"ok": True, "unlocked_by": manager}
+
+
+@frappe.whitelist()
+def admin_set_enabled(worker_token=None, user=None, enabled=None):
+    """Shows (enabled) or hides (disabled) a worker on the tablet. A disabled
+    worker cannot start or stop timers on the tablet."""
+    manager = _require_manager(worker_token)
+    worker = _admin_target(user)
+    enabled = 1 if cint(enabled) else 0
+    if not enabled and worker.name == manager:
+        frappe.throw("You can't switch yourself off while signed in.")
+    if not enabled and _running_entries_for_users([worker.user]).get(worker.user):
+        frappe.throw(f"{worker.full_name or worker.user} has a timer running. Stop it before switching them off.")
+    frappe.db.set_value(WORKER_DOCTYPE, worker.name, "enabled", enabled)
+    frappe.db.commit()
+    return {"ok": True, "enabled": bool(enabled)}
+
 
 # ---------------------------------------------------------------------------
 # Work In Hand (WIH) — from the worker's Timesheet Allocation

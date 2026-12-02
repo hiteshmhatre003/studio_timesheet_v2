@@ -73,12 +73,12 @@ Every worker must already be an ERPNext **User**, the same as for the current ap
 4. **Set / Reset PIN**: type a 4–6 digit PIN. Easy PINs like 1111 or 1234 are refused.
 5. Save. Tell the worker their PIN privately.
 
-Repeat for every worker **and every supervisor**. Supervisors need a Studio Timesheet Worker record and PIN too, because that is how they open the "Register Faces" screen on the tablet.
+Repeat for every worker **and every supervisor**. Supervisors need a Studio Timesheet Worker record and PIN too, because that is how they open the **Supervisor** area on the tablet. Only people with the **Timesheet Manager** role appear on the tablet's Supervisor screen.
 
 - Supervisors' ERPNext users must have the **Timesheet Manager** role (they already do if they submit timesheets today).
 - Allocate people **per item** in **Timesheet Allocation**: choose the WIH, the **item**, and the people. Each item of a WIH gets its own Employee Timesheet, created automatically the first time someone starts on it. Allocations made earlier without an item still work, as one timesheet for the whole WIH.
 
-**Forgot PIN / locked out?** Open their Studio Timesheet Worker record, type a new PIN in "Set / Reset PIN", Save. This also unlocks them immediately.
+**Forgot PIN / locked out?** A supervisor can fix it on the tablet: **Supervisor** → tap the person → **Change PIN** or **Unlock now**. Or in ERPNext: open their Studio Timesheet Worker record, type a new PIN in "Set / Reset PIN", Save (this also unlocks them).
 
 ## Step 6 — Check the settings
 
@@ -119,13 +119,15 @@ ERPNext → search **Studio Timesheet Settings**. The defaults are sensible, so 
 
 On the tablet:
 
-1. Tap **My Hours / Supervisor** (top right), then **your own name** → verify.
-2. Tap the menu (☰) → **Register Faces**.
-3. Next to the worker, tap **Register**.
+1. Tap **Supervisor** (top right), then **your own name**, and confirm with your face or PIN. Only Timesheet Managers are listed here.
+2. The **Workers** screen lists everyone. Tap the worker.
+3. Tap **Register face** (or **Redo face registration**).
 4. Tick the consent box. Optionally type the consent form number or date.
 5. Ask the worker to stand in front of the tablet and tap **Start**.
 6. The worker follows the prompts for about 10 seconds: look straight, turn slightly left, slightly right, chin up, straight again.
-7. You'll see **"Face registered"**. Tap **Done** when finished.
+7. You'll see **"Face registered"**. Tap **Done** (top right) when finished.
+
+From the same person screen a supervisor can also **Remove face**, **Change PIN** (no old PIN needed), **Unlock now** after wrong attempts, and **Switch off on tablet** (hides the person and blocks their Start / Stop; **Switch on again** reverses it).
 
 Tips:
 
@@ -154,7 +156,9 @@ The tablet's main screen lists every WIH that has a Timesheet Allocation. Each W
 
 **If the face check fails:** tap **Try Again**, or **Use PIN Instead**.
 
-**To see your own hours or report:** tap **My Hours / Supervisor** (top right), then your name, and verify. Tap **Done** when finished; it also signs you out after 60 seconds without a touch.
+**Supervisors only:** the **Supervisor** button (top right) is for Timesheet Managers — managing workers, reviewing and submitting timesheets, and logging the tablet out. Tap **Done** when finished; it also signs you out after 60 seconds without a touch.
+
+**Logging the tablet out:** tap **Log out** (top right). A Timesheet Manager confirms with their face or PIN, then the tablet returns to its sign-in screen. Supervisors can also use **Log out tablet** on the Workers screen.
 
 The Employee Timesheet is created automatically the first time anyone on that WIH taps Start.
 
@@ -173,7 +177,7 @@ Useful filters:
 - **Verified By = PIN** — see who skipped the face check.
 - **Action = Face Failed** or **PIN Failed** — see if someone tried to use another person's name.
 
-**When a worker leaves:** on the tablet go to Register Faces → **Remove**, and untick **Enabled** on their Studio Timesheet Worker record. Deleting their Studio Timesheet Worker record also deletes their face data.
+**When a worker leaves:** on the tablet go to **Supervisor** → tap the person → **Remove face**, then **Switch off on tablet**. Deleting their Studio Timesheet Worker record also deletes their face data.
 
 ---
 

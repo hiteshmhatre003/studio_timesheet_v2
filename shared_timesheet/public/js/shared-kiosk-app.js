@@ -96,17 +96,21 @@ function render() {
     return renderTimesheets();
   }
   if (route.startsWith("/w/")) {
-    if (!Worker.active()) {
+    // The signed-in area is for Timesheet Managers only.
+    if (!Worker.active() || !Worker.isManager) {
+      if (Worker.active()) API.endWorkerSession();
+      stopIdleWatch();
       history.replaceState({}, "", BASE_PATH);
       return renderTimesheets();
     }
+    if (route === "/w/admin") return renderAdmin();
     if (route === "/w/dashboard") return renderDashboard();
     if (route === "/w/new") return renderNewTimesheet();
     if (route === "/w/report") return renderMyTimesheetReport();
-    if (route === "/w/faces") return Worker.isManager ? renderFaces() : navigate("/w/dashboard", { replace: true });
+    if (route === "/w/faces") return navigate("/w/admin", { replace: true });
     if (route.startsWith("/w/timer/")) return renderTimer(decodeURIComponent(route.split("/w/timer/")[1]));
-    history.replaceState({}, "", BASE_PATH + "/w/dashboard");
-    return renderDashboard();
+    history.replaceState({}, "", BASE_PATH + "/w/admin");
+    return renderAdmin();
   }
   // Leaving the worker screens always ends whoever was signed in.
   if (Worker.active()) API.endWorkerSession();
@@ -299,8 +303,13 @@ let homeWorkers = [];
 let homeSearch = "";
 let homeTick = 0;
 
+// What to do once a Timesheet Manager has verified on the Supervisor screen:
+// "admin" = open the supervisor panel, "logout" = sign this tablet out.
+let supervisorIntent = "admin";
+
 function renderHome() {
   closeOverlays();
+  const forLogout = supervisorIntent === "logout";
   app.innerHTML = `
     <div class="topbar">
       <div class="brand">
@@ -314,22 +323,18 @@ function renderHome() {
     <div class="screen wide">
       <div class="home-head">
         <div>
-          <h1>My Hours &amp; Supervisor</h1>
-          <p class="home-sub">Tap your name to see your timesheets and report. Supervisors: register faces &amp; submit here.</p>
+          <h1>${forLogout ? "Log out this tablet" : "Supervisor"}</h1>
+          <p class="home-sub">${forLogout
+            ? "A Timesheet Manager must confirm with their face or PIN to log the tablet out."
+            : "Timesheet Managers only. Tap your name and confirm with your face or PIN."}</p>
         </div>
         <div class="clock" id="homeClock"></div>
       </div>
-      <div class="field">
-        <input id="workerSearch" type="text" placeholder="Search your name…" value="${esc(homeSearch)}" autocomplete="off" />
-      </div>
       <div id="workerGrid"><div class="loading-center">Loading…</div></div>
-      <div class="home-foot">A photo is taken at every sign-in and saved with your punch.</div>
     </div>
   `;
 
   document.getElementById("toSheetsBtn").onclick = () => navigate("/");
-  const search = document.getElementById("workerSearch");
-  search.addEventListener("input", () => { homeSearch = search.value.trim(); drawWorkerGrid(); });
 
   tickClock();
   homeTick = 0;
@@ -342,6 +347,30 @@ function renderHome() {
   loadWorkers();
 }
 
+// Opens the Supervisor sign-in for a purpose ("admin" or "logout").
+function openSupervisor(intent) {
+  supervisorIntent = intent || "admin";
+  navigate("/people");
+}
+
+// A manager passed their face / PIN check on the Supervisor screen.
+function onManagerVerified(res) {
+  if (!res.is_timesheet_manager) {
+    API.endWorkerSession();
+    toast("Only Timesheet Managers can open this.");
+    return;
+  }
+  startIdleWatch();
+  if (supervisorIntent === "logout") {
+    supervisorIntent = "admin";
+    navigate("/w/admin");
+    showDeviceSignOutModal();
+    return;
+  }
+  toast(`Hello, ${(res.full_name || "").split(" ")[0]}`, 1800);
+  navigate("/w/admin");
+}
+
 function tickClock() {
   const el = document.getElementById("homeClock");
   if (el) el.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -352,7 +381,8 @@ async function loadWorkers(silent) {
   if (!grid) return;
   if (!silent) grid.innerHTML = `<div class="loading-center">Loading…</div>`;
   try {
-    homeWorkers = await API.listWorkers();
+    // Only Timesheet Managers can sign in here.
+    homeWorkers = (await API.listWorkers()).filter((w) => w.is_manager);
     drawWorkerGrid();
     // Warm up the face engine in the background so the first tap is instant.
     if (KioskSettings.face_enabled && homeWorkers.some((w) => w.has_face)) ensureFaceEngine().catch(() => {});
@@ -364,14 +394,10 @@ async function loadWorkers(silent) {
 function drawWorkerGrid() {
   const grid = document.getElementById("workerGrid");
   if (!grid) return;
-  const q = homeSearch.toLowerCase();
-  const list = homeWorkers.filter((w) => !q || (w.full_name || "").toLowerCase().includes(q));
+  const list = homeWorkers;
   if (!homeWorkers.length) {
-    grid.innerHTML = `<div class="empty-state">No workers set up yet.<br>Add them in ERPNext → <b>Studio Timesheet Worker</b>.</div>`;
-    return;
-  }
-  if (!list.length) {
-    grid.innerHTML = `<div class="empty-state">No name matches “${esc(homeSearch)}”.</div>`;
+    grid.innerHTML = `<div class="empty-state">No Timesheet Manager is set up on this tablet yet.<br>
+      In ERPNext, add a <b>Studio Timesheet Worker</b> (with a PIN) for a user who has the <b>Timesheet Manager</b> role.</div>`;
     return;
   }
   grid.innerHTML = `<div class="worker-grid">${list.map(workerTile).join("")}</div>`;
@@ -379,15 +405,18 @@ function drawWorkerGrid() {
     tile.onclick = () => {
       const w = homeWorkers.find((x) => x.user === tile.dataset.user);
       if (!w) return;
+      const opts = {
+        purpose: supervisorIntent === "logout" ? "Verify to log out the tablet" : "Verify to open Supervisor",
+        onSuccess: onManagerVerified,
+      };
       const useFace = KioskSettings.face_enabled && w.has_face;
-      if (useFace && !w.face_locked_minutes) { showFaceCheck(w); return; }
+      if (useFace && !w.face_locked_minutes) { showFaceCheck(w, opts); return; }
       if (!w.has_pin) {
-        toast(useFace ? `Face check locked for ${w.face_locked_minutes} min. Please ask your supervisor.`
-                      : "Not set up yet — please ask your supervisor.");
+        toast(useFace ? `Face check locked for ${w.face_locked_minutes} min.` : "No PIN set yet — set one in ERPNext.");
         return;
       }
       if (w.locked_minutes) { toast(`Locked after wrong PINs. Try again in ${w.locked_minutes} min.`); return; }
-      showPinPad(w, useFace ? { note: `Face check locked for ${w.face_locked_minutes} min — use your PIN` } : {});
+      showPinPad(w, useFace ? { ...opts, note: `Face check locked — use your PIN` } : opts);
     };
   });
 }
@@ -436,7 +465,8 @@ function renderTimesheets() {
       </div>
       <div style="display:flex; align-items:center; gap:8px;">
         <span class="user-pill" title="This tablet's account">&#128241; ${esc(Store.deviceName || Store.device)}</span>
-        <button class="icon-btn" id="toPeopleBtn">&#128100; My Hours / Supervisor</button>
+        <button class="icon-btn" id="toPeopleBtn">&#128100; Supervisor</button>
+        <button class="icon-btn" id="logoutBtn" title="Log out this tablet">&#x23FB; Log out</button>
       </div>
     </div>
     <div class="screen wide">
@@ -454,7 +484,8 @@ function renderTimesheets() {
       <div class="home-foot">A photo is taken at every Start / Stop and saved with the punch.</div>
     </div>
   `;
-  document.getElementById("toPeopleBtn").onclick = () => navigate("/people");
+  document.getElementById("toPeopleBtn").onclick = () => openSupervisor("admin");
+  document.getElementById("logoutBtn").onclick = () => openSupervisor("logout");
   const search = document.getElementById("sheetSearch");
   search.addEventListener("input", () => { sheetsSearch = search.value.trim(); drawSheetGrid(); });
 
@@ -1104,60 +1135,194 @@ function showFaceCheck(w, opts = {}) {
 }
 
 // ------------------------------------------------------------------
-// REGISTER FACES (Timesheet Managers only)
+// SUPERVISOR PANEL (Timesheet Managers only): every worker; tap a person to
+// register / remove their face, reset their PIN, unlock or switch them off.
 // ------------------------------------------------------------------
-async function renderFaces() {
+let adminWorkers = [];
+let adminSearch = "";
+
+async function renderAdmin() {
   app.innerHTML = workerChrome() + `
-    <div class="screen" id="facesScreen">
-      <button class="back-link" id="backBtn">&larr; Back</button>
-      <div class="section-head"><h2>Register Faces</h2></div>
-      <p class="info-note" style="text-align:left;">
-        Register each worker once, in the same spot and lighting where the tablet will be used.
-        Get the worker's signed consent first.
-      </p>
+    <div class="screen wide" id="adminScreen">
+      <div class="home-head">
+        <div>
+          <h1>Workers</h1>
+          <p class="home-sub">Tap a person to manage their face, PIN and access</p>
+        </div>
+        <button class="btn btn-red adm-logout" id="adminLogout">&#x23FB; Log out tablet</button>
+      </div>
+      <div class="field">
+        <input id="adminSearch" type="text" placeholder="Search name…" value="${esc(adminSearch)}" autocomplete="off" />
+      </div>
       <div id="facesList"><div class="loading-center">Loading…</div></div>
+      <p class="info-note" style="text-align:left; margin-top:14px;">
+        Register faces in the same spot and lighting where the tablet is used, and get the worker's signed consent first.
+        To add a new person, create a Studio Timesheet Worker for them in ERPNext.
+      </p>
     </div>
   `;
   wireChrome();
-  document.getElementById("backBtn").onclick = () => navigate("/w/dashboard");
+  document.getElementById("adminLogout").onclick = () => showDeviceSignOutModal();
+  const search = document.getElementById("adminSearch");
+  search.addEventListener("input", () => { adminSearch = search.value.trim(); drawAdminList(); });
   ensureFaceEngine().catch(() => {});
   await loadFacesList();
+}
+
+function adminBadges(w) {
+  const b = [];
+  if (!w.enabled) b.push(`<span class="adm-badge off">Switched off</span>`);
+  if (w.is_manager) b.push(`<span class="adm-badge mgr">Timesheet Manager</span>`);
+  b.push(w.has_face ? `<span class="adm-badge ok">&#10003; Face</span>` : `<span class="adm-badge warn">No face</span>`);
+  b.push(w.has_pin ? `<span class="adm-badge ok">&#10003; PIN</span>` : `<span class="adm-badge warn">No PIN</span>`);
+  if (w.locked_minutes || w.face_locked_minutes) b.push(`<span class="adm-badge err">&#128274; Locked</span>`);
+  if (w.running && w.running.length) b.push(`<span class="adm-badge run">&#9654; ${esc(w.running[0].wih_number || "")}</span>`);
+  return b.join("");
 }
 
 async function loadFacesList() {
   const area = document.getElementById("facesList");
   if (!area) return;
   try {
-    const workers = await API.listWorkers();
-    const areaNow = document.getElementById("facesList");
-    if (!areaNow) return;
-    if (!workers.length) { areaNow.innerHTML = `<div class="empty-state">No workers yet. Add them in ERPNext → Studio Timesheet Worker.</div>`; return; }
-    areaNow.innerHTML = workers.map((w) => `
-      <div class="face-row">
-        ${avatarHtml(w)}
-        <div class="fr-main">
-          <div class="fr-name">${esc(w.full_name)}</div>
-          <div class="fr-st ${w.has_face ? "ok" : ""}">${w.has_face ? "&#10003; Face registered" : "Not registered"}${w.has_pin ? " · PIN set" : " · no PIN"}</div>
-        </div>
-        <div class="fr-btns">
-          <button class="btn btn-primary" data-reg="${esc(w.user)}">${w.has_face ? "Redo" : "Register"}</button>
-          ${w.has_face ? `<button class="btn btn-red" data-del="${esc(w.user)}">Remove</button>` : ""}
-        </div>
-      </div>
-    `).join("");
-    areaNow.querySelectorAll("[data-reg]").forEach((b) => {
-      b.onclick = () => showRegisterFace(workers.find((x) => x.user === b.dataset.reg));
-    });
-    areaNow.querySelectorAll("[data-del]").forEach((b) => {
-      b.onclick = async () => {
-        const w = workers.find((x) => x.user === b.dataset.del);
-        if (!confirm(`Remove ${w.full_name}'s face registration? They will need their PIN until registered again.`)) return;
-        try { await API.removeFace(w.user); toast("Face removed"); loadFacesList(); } catch (e) { handleErr(e); }
-      };
-    });
+    adminWorkers = await API.adminListWorkers();
+    drawAdminList();
   } catch (e) {
     handleErr(e, document.getElementById("facesList"));
   }
+}
+
+function drawAdminList() {
+  const area = document.getElementById("facesList");
+  if (!area) return;
+  if (!adminWorkers.length) { area.innerHTML = `<div class="empty-state">No workers yet. Add them in ERPNext → Studio Timesheet Worker.</div>`; return; }
+  const q = adminSearch.toLowerCase();
+  const list = adminWorkers.filter((w) => !q || (w.full_name || "").toLowerCase().includes(q) || w.user.toLowerCase().includes(q));
+  if (!list.length) { area.innerHTML = `<div class="empty-state">No name matches “${esc(adminSearch)}”.</div>`; return; }
+  area.innerHTML = `<div class="adm-grid">${list.map((w) => `
+    <button type="button" class="face-row adm-row ${w.enabled ? "" : "is-off"}" data-user="${esc(w.user)}">
+      ${avatarHtml(w)}
+      <div class="fr-main">
+        <div class="fr-name">${esc(w.full_name)}</div>
+        <div class="adm-badges">${adminBadges(w)}</div>
+      </div>
+      <span class="adm-chev">&rsaquo;</span>
+    </button>`).join("")}</div>`;
+  area.querySelectorAll(".adm-row").forEach((r) => {
+    r.onclick = () => showWorkerActions(adminWorkers.find((x) => x.user === r.dataset.user));
+  });
+}
+
+function fmtDate(dt) {
+  if (!dt) return "";
+  const d = new Date(String(dt).replace(" ", "T"));
+  return isNaN(d) ? String(dt).slice(0, 10) : d.toLocaleDateString([], { day: "2-digit", month: "short", year: "numeric" });
+}
+
+function showWorkerActions(w) {
+  if (!w) return;
+  closeOverlays();
+  const isMe = w.user === Worker.user;
+  const locked = w.locked_minutes || w.face_locked_minutes;
+  const wrap = document.createElement("div");
+  wrap.className = "modal-backdrop";
+  wrap.innerHTML = `
+    <div class="modal adm-modal">
+      <div class="pin-who">
+        ${avatarHtml(w)}
+        <div>
+          <div class="nm">${esc(w.full_name)}</div>
+          <div class="hint">${esc(w.user)}</div>
+        </div>
+      </div>
+      <div class="adm-badges" style="margin-bottom:14px;">${adminBadges(w)}</div>
+      <div class="adm-actions">
+        <button class="btn btn-primary" data-a="face">${w.has_face ? "Redo face registration" : "Register face"}</button>
+        ${w.has_face ? `<button class="btn btn-outline" data-a="unface">Remove face</button>` : ""}
+        <button class="btn btn-outline" data-a="pin">${w.has_pin ? "Change PIN" : "Set PIN"}</button>
+        ${locked ? `<button class="btn btn-outline" data-a="unlock">&#128275; Unlock now</button>` : ""}
+        ${isMe ? "" : (w.enabled
+          ? `<button class="btn btn-red" data-a="off">Switch off on tablet</button>`
+          : `<button class="btn btn-green" data-a="on">Switch on again</button>`)}
+      </div>
+      <p class="adm-meta">
+        ${w.face_registered_on ? `Face registered ${esc(fmtDate(w.face_registered_on))}. ` : ""}
+        ${w.pin_last_changed ? `PIN last changed ${esc(fmtDate(w.pin_last_changed))}.` : ""}
+      </p>
+      <div id="admErr"></div>
+      <div class="row"><button class="btn btn-outline" id="admClose">Close</button></div>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  document.getElementById("admClose").onclick = () => wrap.remove();
+  wrap.onclick = (e) => { if (e.target === wrap) wrap.remove(); };
+  const errBox = document.getElementById("admErr");
+  const act = async (fn, okMsg) => {
+    errBox.innerHTML = "";
+    try { await fn(); wrap.remove(); toast(okMsg); loadFacesList(); }
+    catch (e) { handleErr(e, errBox); }
+  };
+  wrap.querySelectorAll("[data-a]").forEach((b) => {
+    b.onclick = () => {
+      const a = b.dataset.a;
+      if (a === "face") { wrap.remove(); showRegisterFace(w); }
+      else if (a === "unface") {
+        if (confirm(`Remove ${w.full_name}'s face registration? They will need their PIN until registered again.`))
+          act(() => API.removeFace(w.user), "Face removed");
+      }
+      else if (a === "pin") { wrap.remove(); showSetPinModal(w); }
+      else if (a === "unlock") act(() => API.adminUnlock(w.user), `${w.full_name} unlocked`);
+      else if (a === "off") {
+        if (confirm(`Switch ${w.full_name} off? They won't be able to start or stop timers on this tablet.`))
+          act(() => API.adminSetEnabled(w.user, false), `${w.full_name} switched off`);
+      }
+      else if (a === "on") act(() => API.adminSetEnabled(w.user, true), `${w.full_name} switched on`);
+    };
+  });
+}
+
+function showSetPinModal(w) {
+  const wrap = document.createElement("div");
+  wrap.className = "modal-backdrop";
+  const pinInput = (id, label) => `
+    <div class="field">
+      <label>${label}</label>
+      <input id="${id}" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" />
+    </div>`;
+  wrap.innerHTML = `
+    <div class="modal">
+      <h3>${w.has_pin ? "Change" : "Set"} PIN — ${esc(w.full_name)}</h3>
+      <p>4 to 6 digits. Easy PINs like 1111 or 1234 are refused. Tell ${esc(w.full_name.split(" ")[0])} the new PIN privately.</p>
+      ${pinInput("admPin", "New PIN")}
+      ${pinInput("admPin2", "New PIN Again")}
+      <div id="admPinErr"></div>
+      <div class="row">
+        <button class="btn btn-outline" id="admPinCancel">Cancel</button>
+        <button class="btn btn-primary" id="admPinSave">Save PIN</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  document.getElementById("admPin").focus();
+  document.getElementById("admPinCancel").onclick = () => wrap.remove();
+  document.getElementById("admPinSave").onclick = async () => {
+    const errBox = document.getElementById("admPinErr");
+    errBox.innerHTML = "";
+    const p1 = document.getElementById("admPin").value.trim();
+    const p2 = document.getElementById("admPin2").value.trim();
+    if (!p1) { errBox.innerHTML = `<div class="error-box">Type the new PIN.</div>`; return; }
+    if (p1 !== p2) { errBox.innerHTML = `<div class="error-box">The two PINs don't match.</div>`; return; }
+    const btn = document.getElementById("admPinSave");
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner"></span>`;
+    try {
+      await API.adminSetPin(w.user, p1);
+      wrap.remove();
+      toast(`PIN saved for ${w.full_name}`);
+      loadFacesList();
+    } catch (e) {
+      if (!handleErr(e, errBox)) { btn.disabled = false; btn.textContent = "Save PIN"; }
+    }
+  };
 }
 
 function showRegisterFace(w) {
@@ -1289,11 +1454,11 @@ function workerChrome() {
         <button class="drawer-close" id="drawerClose" aria-label="Close menu">&times;</button>
       </div>
       <nav class="side-drawer-nav">
-        <div class="drawer-link" id="navDashboard">My Timesheets</div>
+        <div class="drawer-link" id="navFaces">Workers (faces &amp; PINs)</div>
+        <div class="drawer-link" id="navDashboard">Timesheets (review &amp; submit)</div>
         <div class="drawer-link" id="navReport">My Timesheet Report</div>
         <div class="drawer-link" id="navPin">Change My PIN</div>
-        ${Worker.isManager ? `<div class="drawer-link" id="navFaces">Register Faces</div>` : ""}
-        ${Worker.isManager ? `<div class="drawer-link" id="navDeviceOut" style="color:var(--danger)">Sign Out This Device</div>` : ""}
+        <div class="drawer-link" id="navDeviceOut" style="color:var(--danger)">&#x23FB; Log out this tablet</div>
         <div class="drawer-link" id="navDone">&#10003; Done (sign me out)</div>
       </nav>
     </div>
@@ -1311,14 +1476,14 @@ function wireChrome() {
   document.getElementById("menuBtn").onclick = openDrawer;
   document.getElementById("drawerClose").onclick = closeDrawer;
   backdrop.onclick = closeDrawer;
-  document.getElementById("brandHome").onclick = () => navigate("/w/dashboard");
+  document.getElementById("brandHome").onclick = () => navigate("/w/admin");
 
   document.getElementById("navDashboard").onclick = () => { closeDrawer(); navigate("/w/dashboard"); };
   document.getElementById("navReport").onclick = () => { closeDrawer(); navigate("/w/report"); };
   document.getElementById("navPin").onclick = () => { closeDrawer(); showChangePinModal(); };
   document.getElementById("navDone").onclick = () => { closeDrawer(); done(); };
   const navFaces = document.getElementById("navFaces");
-  if (navFaces) navFaces.onclick = () => { closeDrawer(); navigate("/w/faces"); };
+  if (navFaces) navFaces.onclick = () => { closeDrawer(); navigate("/w/admin"); };
   const devOut = document.getElementById("navDeviceOut");
   if (devOut) devOut.onclick = () => { closeDrawer(); showDeviceSignOutModal(); };
 }
@@ -2155,12 +2320,12 @@ function showDeviceSignOutModal() {
   wrap.className = "modal-backdrop";
   wrap.innerHTML = `
     <div class="modal">
-      <h3>Sign Out This Device?</h3>
-      <p>Nobody will be able to use this tablet until it is signed in again with the kiosk device account and password.</p>
+      <h3>Log out this tablet?</h3>
+      <p>Nobody will be able to use this tablet until it is signed in again with the tablet's account and password.</p>
       <div id="devOutErr"></div>
       <div class="row">
         <button class="btn btn-outline" id="cancelDevOut">Cancel</button>
-        <button class="btn btn-red" id="confirmDevOut">Sign Out Device</button>
+        <button class="btn btn-red" id="confirmDevOut">Log out</button>
       </div>
     </div>
   `;
@@ -2171,6 +2336,7 @@ function showDeviceSignOutModal() {
       await API.deviceLogout();
       wrap.remove();
       stopIdleWatch();
+      toast("Tablet logged out");
       navigate("/login", { replace: true });
     } catch (e) {
       handleErr(e, document.getElementById("devOutErr"));

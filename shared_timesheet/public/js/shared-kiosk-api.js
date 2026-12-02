@@ -147,6 +147,10 @@ const API = {
     return wcall("register_face", { user, descriptors: JSON.stringify(descriptors), photo, consent: consent ? 1 : 0, consent_reference });
   },
   removeFace(user) { return wcall("remove_face", { user }); },
+  adminListWorkers() { return wcall("admin_list_workers"); },
+  adminSetPin(user, new_pin) { return wcall("admin_set_pin", { user, new_pin }); },
+  adminUnlock(user) { return wcall("admin_unlock", { user }); },
+  adminSetEnabled(user, enabled) { return wcall("admin_set_enabled", { user, enabled: enabled ? 1 : 0 }); },
   endWorkerSession() {
     const token = Worker.token;
     Worker.clear();
